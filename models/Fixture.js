@@ -55,11 +55,11 @@ const fixtureSchema = new mongoose.Schema({
   },
   date: {
     type: String,
-    required: true
+    default: ''
   },
   time: {
     type: String,
-    required: true
+    default: ''
   },
   venue: {
     type: String,

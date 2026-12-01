@@ -38,19 +38,32 @@ router.use(async (req, res, next) => {
 // MAX REGISTERED SQUAD LIMIT (Capped strictly at 35 players)
 const MAX_SQUAD_LIMIT = 35;
 
-// Helper: Calculate fixture kickoff Date
+// Helper: Calculate fixture kickoff Date (returns null when match date is empty / Outstanding TBD)
 function getKickoffDateTime(fixture) {
   try {
     if (fixture.date && fixture.time) {
-      return new Date(`${fixture.date}T${fixture.time}:00`);
+      const d = new Date(`${fixture.date}T${fixture.time}:00`);
+      if (!isNaN(d.getTime())) return d;
     }
     if (fixture.date) {
-      return new Date(fixture.date);
+      const d = new Date(fixture.date);
+      if (!isNaN(d.getTime())) return d;
     }
   } catch (e) {
     // fallback
   }
-  return new Date();
+  return null;
+}
+
+function sortFixturesChronologically(list = []) {
+  return [...list].sort((a, b) => {
+    const aDate = a.date || a.originalDate || '9999-12-31';
+    const bDate = b.date || b.originalDate || '9999-12-31';
+    if (aDate !== bDate) return aDate.localeCompare(bDate);
+    const aTime = a.time || a.originalTime || '23:59';
+    const bTime = b.time || b.originalTime || '23:59';
+    return aTime.localeCompare(bTime);
+  });
 }
 
 // -------------------------------------------------------------
@@ -72,31 +85,38 @@ router.get('/dashboard', async (req, res) => {
 
     const now = new Date();
 
-    // Upcoming fixture: nearest future fixture or active live fixture
-    const upcomingFixtures = allFixtures.filter(f => f.status !== 'FT');
-    const pastFixtures = allFixtures.filter(f => f.status === 'FT');
+    // Upcoming / active / outstanding fixtures (sorted safely so undated Outstanding fixtures don't overtake dated next matches)
+    const sortedFixtures = sortFixturesChronologically(allFixtures);
+    const upcomingFixtures = sortedFixtures.filter(f => f.status !== 'FT');
+    const pastFixtures = sortedFixtures.filter(f => f.status === 'FT');
 
     let nextMatch = null;
     let nextMatchAlert = null;
 
     if (upcomingFixtures.length > 0) {
-      const targetFixture = upcomingFixtures[0];
+      const targetFixture = upcomingFixtures.find(f => !['POSTPONED', 'CANCELLED', 'ABANDONED'].includes(f.status) && Boolean(f.date))
+        || upcomingFixtures[0];
       const isHome = targetFixture.homeTeam?._id?.toString() === req.teamId.toString();
       const myLineup = isHome ? targetFixture.homeLineup : targetFixture.awayLineup;
       const isLineupSubmitted = myLineup && myLineup.isLocked;
 
       const kickoffTime = getKickoffDateTime(targetFixture);
-      const diffMs = kickoffTime.getTime() - now.getTime();
-      const hoursUntilKickoff = diffMs / (1000 * 60 * 60);
+      const isDisrupted = ['POSTPONED', 'CANCELLED', 'ABANDONED'].includes(targetFixture.status);
+      const diffMs = kickoffTime ? (kickoffTime.getTime() - now.getTime()) : null;
+      const hoursUntilKickoff = diffMs !== null ? diffMs / (1000 * 60 * 60) : 0;
 
       // 3 hours before kickoff deadline
-      const deadlineMs = kickoffTime.getTime() - (3 * 60 * 60 * 1000);
-      const isPastDeadline = now.getTime() > deadlineMs;
+      const deadlineMs = kickoffTime ? kickoffTime.getTime() - (3 * 60 * 60 * 1000) : null;
+      const isPastDeadline = deadlineMs !== null && now.getTime() > deadlineMs;
 
       let lineupStatus = 'Pending Submission';
-      if (isLineupSubmitted) {
+      if (targetFixture.status === 'POSTPONED') {
+        lineupStatus = !targetFixture.date ? 'Postponed (Outstanding)' : 'Postponed';
+      } else if (isDisrupted) {
+        lineupStatus = targetFixture.status;
+      } else if (isLineupSubmitted) {
         lineupStatus = 'Submitted & Locked';
-      } else if (isPastDeadline || targetFixture.status !== 'SCHEDULED') {
+      } else if (isPastDeadline || (targetFixture.status !== 'SCHEDULED' && targetFixture.status !== 'UPCOMING' && targetFixture.status !== 'RESCHEDULED')) {
         lineupStatus = 'Late / Unsubmitted';
       }
 
@@ -107,20 +127,21 @@ router.get('/dashboard', async (req, res) => {
         venue: targetFixture.venue,
         round: targetFixture.round,
         status: targetFixture.status,
+        postponedReason: targetFixture.postponedReason || '',
         isHome,
         homeTeam: targetFixture.homeTeam,
         awayTeam: targetFixture.awayTeam,
         opponent: isHome ? targetFixture.awayTeam : targetFixture.homeTeam,
-        kickoffTimestamp: kickoffTime.getTime(),
+        kickoffTimestamp: kickoffTime ? kickoffTime.getTime() : null,
         hoursUntilKickoff: Math.max(0, hoursUntilKickoff),
         isLineupSubmitted: !!isLineupSubmitted,
         lineupStatus,
-        lineupDeadline: new Date(deadlineMs).toISOString(),
+        lineupDeadline: deadlineMs ? new Date(deadlineMs).toISOString() : null,
         myLineup
       };
 
       // Check for urgent banner (within 6 hours and lineup not yet submitted)
-      if (!isLineupSubmitted && hoursUntilKickoff <= 6 && hoursUntilKickoff > 0) {
+      if (!isDisrupted && kickoffTime && !isLineupSubmitted && hoursUntilKickoff <= 6 && hoursUntilKickoff > 0) {
         nextMatchAlert = {
           level: hoursUntilKickoff <= 3 ? 'danger' : 'warning',
           message: hoursUntilKickoff <= 3
@@ -485,19 +506,24 @@ router.get('/fixtures', async (req, res) => {
 
     const now = new Date();
 
-    const formatted = fixtures.map(f => {
+    const formatted = sortFixturesChronologically(fixtures).map(f => {
       const isHome = f.homeTeam?._id?.toString() === req.teamId.toString();
       const myLineup = isHome ? f.homeLineup : f.awayLineup;
       const isLocked = myLineup && myLineup.isLocked;
 
       const kickoffTime = getKickoffDateTime(f);
-      const deadlineMs = kickoffTime.getTime() - (3 * 60 * 60 * 1000);
-      const isPastDeadline = now.getTime() > deadlineMs;
+      const deadlineMs = kickoffTime ? kickoffTime.getTime() - (3 * 60 * 60 * 1000) : null;
+      const isPastDeadline = deadlineMs !== null && now.getTime() > deadlineMs;
+      const isDisrupted = ['POSTPONED', 'CANCELLED', 'ABANDONED'].includes(f.status);
 
       let lineupStatus = 'Pending Submission';
-      if (isLocked) {
+      if (f.status === 'POSTPONED') {
+        lineupStatus = !f.date ? 'Postponed (Outstanding)' : 'Postponed';
+      } else if (isDisrupted) {
+        lineupStatus = f.status;
+      } else if (isLocked) {
         lineupStatus = 'Submitted & Locked';
-      } else if (isPastDeadline || f.status !== 'SCHEDULED') {
+      } else if (isPastDeadline || (f.status !== 'SCHEDULED' && f.status !== 'UPCOMING' && f.status !== 'RESCHEDULED')) {
         lineupStatus = 'Late / Unsubmitted';
       }
 
@@ -513,14 +539,15 @@ router.get('/fixtures', async (req, res) => {
         venue: f.venue,
         round: f.round,
         status: f.status,
+        postponedReason: f.postponedReason || '',
         minute: f.minute,
         score: f.score,
         isHome,
         homeTeam: f.homeTeam,
         awayTeam: f.awayTeam,
         opponent: isHome ? f.awayTeam : f.homeTeam,
-        kickoffTimestamp: kickoffTime.getTime(),
-        lineupDeadline: new Date(deadlineMs).toISOString(),
+        kickoffTimestamp: kickoffTime ? kickoffTime.getTime() : null,
+        lineupDeadline: deadlineMs ? new Date(deadlineMs).toISOString() : null,
         lineupStatus,
         isLocked: !!isLocked,
         myLineup,

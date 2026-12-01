@@ -122,10 +122,20 @@ router.get('/', async (req, res) => {
     if (status) filter.status = status;
     if (stage) filter.stage = stage;
 
-    const fixtures = await Fixture.find(filter)
+    const fixturesRaw = await Fixture.find(filter)
       .populate('homeTeam awayTeam')
-      .populate('homeLineup.startingXI.player awayLineup.startingXI.player homeLineup.bench.player awayLineup.bench.player')
-      .sort({ date: 1, time: 1 });
+      .populate('homeLineup.startingXI.player awayLineup.startingXI.player homeLineup.bench.player awayLineup.bench.player');
+
+    // Sort chronologically using effective date/time (falling back to originalDate so undated Outstanding matches stay in their Matchday order)
+    const fixtures = fixturesRaw.sort((a, b) => {
+      const aDate = a.date || a.originalDate || '9999-12-31';
+      const bDate = b.date || b.originalDate || '9999-12-31';
+      if (aDate !== bDate) return aDate.localeCompare(bDate);
+      const aTime = a.time || a.originalTime || '23:59';
+      const bTime = b.time || b.originalTime || '23:59';
+      if (aTime !== bTime) return aTime.localeCompare(bTime);
+      return (a.matchday || 999) - (b.matchday || 999);
+    });
 
     res.json({ success: true, data: fixtures });
   } catch (err) {
@@ -406,17 +416,42 @@ router.patch('/:id/reschedule', requireOfficialOrAdmin, async (req, res) => {
     const fixture = await Fixture.findById(req.params.id).populate('homeTeam awayTeam');
     if (!fixture) return res.status(404).json({ success: false, error: 'Fixture not found' });
 
-    // Store original date & time on first shift
-    if (!fixture.originalDate) fixture.originalDate = fixture.date;
-    if (!fixture.originalTime) fixture.originalTime = fixture.time;
+    if (status === 'RESCHEDULED' && (!date || !String(date).trim())) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please select a new match date when rescheduling a match, or choose Postpone Match to leave the date open (Outstanding).'
+      });
+    }
+
+    // Store original date & time on first shift (only if fixture currently has a valid date)
+    if (!fixture.originalDate && fixture.date) fixture.originalDate = fixture.date;
+    if (!fixture.originalTime && fixture.time) fixture.originalTime = fixture.time;
 
     const prevDate = fixture.date;
     const prevTime = fixture.time;
 
-    if (date) fixture.date = date;
-    if (time) fixture.time = time;
-    if (venue) fixture.venue = venue;
-    if (status) fixture.status = status;
+    const isUndatedHold = status === 'POSTPONED' || status === 'CANCELLED' || status === 'ABANDONED';
+
+    // When postponing/cancelling, explicitly allow clearing date & time to '' so it becomes Outstanding (Date TBD)
+    if (date !== undefined) {
+      const cleanDate = date === null ? '' : String(date).trim();
+      if (cleanDate || isUndatedHold) {
+        fixture.date = cleanDate;
+      }
+    }
+    if (time !== undefined) {
+      const cleanTime = time === null ? '' : String(time).trim();
+      if (cleanTime || isUndatedHold) {
+        fixture.time = cleanTime;
+      }
+    }
+
+    if (venue !== undefined && String(venue).trim()) fixture.venue = String(venue).trim();
+    if (status) {
+      fixture.status = status;
+      fixture.isClockRunning = false;
+      fixture.periodStartedAt = null;
+    }
     if (reason !== undefined) fixture.postponedReason = reason;
     fixture.rescheduledAt = new Date();
 
@@ -467,9 +502,12 @@ router.patch('/:id/reschedule', requireOfficialOrAdmin, async (req, res) => {
       }
     }
 
+    const isOutstanding = fixture.status === 'POSTPONED' && !fixture.date;
     res.json({
       success: true,
-      message: `Match successfully ${fixture.status.toLowerCase()}!`,
+      message: isOutstanding
+        ? 'Match postponed and marked as Outstanding (Date TBD)!'
+        : `Match successfully ${fixture.status.toLowerCase()}!`,
       data: populated
     });
   } catch (err) {

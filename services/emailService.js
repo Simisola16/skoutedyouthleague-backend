@@ -602,14 +602,22 @@ class EmailService {
 
       const isPostponed = status === 'POSTPONED';
       const isCancelled = status === 'CANCELLED' || status === 'ABANDONED';
-      const actionTitle = isPostponed ? 'Match Postponed' : isCancelled ? 'Match Cancelled' : 'Match Rescheduled / Shifted';
+      const isOutstanding = isPostponed && !newDate;
+      const actionTitle = isOutstanding
+        ? 'Match Postponed (Outstanding — Date TBD)'
+        : isPostponed
+          ? 'Match Postponed'
+          : isCancelled
+            ? 'Match Cancelled'
+            : 'Match Rescheduled / Shifted';
       const badgeColor = isPostponed ? '#FFB800' : isCancelled ? '#FF4B4B' : '#00E5FF';
-      const subject = `⚠️ Notice: ${homeTeamName} vs ${awayTeamName} has been ${status.toLowerCase()} (${stage || 'Matchday'})`;
+      const statusLabel = isOutstanding ? 'POSTPONED (OUTSTANDING)' : status;
+      const subject = `⚠️ Notice: ${homeTeamName} vs ${awayTeamName} has been ${isOutstanding ? 'postponed (Outstanding)' : status.toLowerCase()} (${stage || 'Matchday'})`;
 
       const content = `
         <h2 style="color:#FFFFFF; font-size:18px; margin-top:0;">${actionTitle}</h2>
         <p style="color:#94A3B8; font-size:14px; line-height:1.6;">
-          Attention Managers: Due to circumstances regarding pitch operations or tournament scheduling, the following match has been <strong>${status}</strong>.
+          Attention Managers: Due to circumstances regarding pitch operations or tournament scheduling, the following match has been <strong>${statusLabel}</strong>.
         </p>
         <div class="highlight-box" style="border-left-color: ${badgeColor};">
           <div style="font-size:16px; font-weight:900; color:#FFFFFF; margin-bottom:12px; text-align:center;">
@@ -622,7 +630,7 @@ class EmailService {
             </tr>
             <tr>
               <td style="padding:4px 0; color:#64748B;">Status:</td>
-              <td style="padding:4px 0; font-weight:800; text-align:right; color:${badgeColor};">${status}</td>
+              <td style="padding:4px 0; font-weight:800; text-align:right; color:${badgeColor};">${statusLabel}</td>
             </tr>
             ${reason ? `
             <tr>
@@ -632,16 +640,16 @@ class EmailService {
             ${originalDate ? `
             <tr>
               <td style="padding:4px 0; color:#64748B;">Originally Scheduled:</td>
-              <td style="padding:4px 0; text-decoration:line-through; color:#94A3B8; text-align:right;">${originalDate} at ${originalTime || ''}</td>
+              <td style="padding:4px 0; text-decoration:line-through; color:#94A3B8; text-align:right;">${originalDate}${originalTime ? ` at ${originalTime}` : ''}</td>
             </tr>` : ''}
             ${!isCancelled ? `
             <tr>
               <td style="padding:4px 0; color:#64748B;">${isPostponed ? 'Postponed / New Date:' : 'New Match Date:'}</td>
-              <td style="padding:4px 0; font-weight:800; text-align:right; color:#00E676;">${newDate || 'Date to be announced (TBD)'}</td>
+              <td style="padding:4px 0; font-weight:800; text-align:right; color:${newDate ? '#00E676' : '#FFB800'};">${newDate || 'Outstanding — Date To Be Announced (TBD)'}</td>
             </tr>
             <tr>
               <td style="padding:4px 0; color:#64748B;">Kick-off Time:</td>
-              <td style="padding:4px 0; font-weight:800; text-align:right; color:#00E676;">${newTime || 'TBD'}</td>
+              <td style="padding:4px 0; font-weight:800; text-align:right; color:${newTime ? '#00E676' : '#FFB800'};">${newTime || 'To Be Announced (TBD)'}</td>
             </tr>` : ''}
             <tr>
               <td style="padding:4px 0; color:#64748B;">Venue:</td>
@@ -656,16 +664,16 @@ class EmailService {
 
       const html = wrapEmailHtml({
         title: actionTitle,
-        preheader: `${homeTeamName} vs ${awayTeamName} has been ${status.toLowerCase()}`,
+        preheader: `${homeTeamName} vs ${awayTeamName} has been ${isOutstanding ? 'postponed (Outstanding)' : status.toLowerCase()}`,
         content,
-        badgeText: 'SCHEDULE UPDATE'
+        badgeText: isOutstanding ? 'OUTSTANDING FIXTURE' : 'SCHEDULE UPDATE'
       });
 
       return await dispatchMail({
         to: recipients,
         subject,
         html,
-        text: `Match Notice: ${homeTeamName} vs ${awayTeamName} has been ${status}. ${reason ? `Reason: ${reason}. ` : ''}New Date: ${newDate || 'TBD'} at ${newTime || 'TBD'} (${venue || 'Tournament Arena'}).`
+        text: `Match Notice: ${homeTeamName} vs ${awayTeamName} has been ${statusLabel}. ${reason ? `Reason: ${reason}. ` : ''}New Date: ${newDate || 'Outstanding (Date TBD)'}${newTime ? ` at ${newTime}` : ''} (${venue || 'Tournament Arena'}).`
       });
     } catch (error) {
       console.error('[EmailService Error - Match Rescheduled Notice]:', error.message);
