@@ -31,6 +31,9 @@ router.post('/subscribe', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid subscription payload' });
     }
 
+    const existingSub = await PushSubscription.findOne({ endpoint: subscription.endpoint }).select('updatedAt').lean();
+    const recentlyUpdated = existingSub?.updatedAt && (Date.now() - new Date(existingSub.updatedAt).getTime() < 30000);
+
     const subDoc = await PushSubscription.findOneAndUpdate(
       { endpoint: subscription.endpoint },
       {
@@ -51,12 +54,14 @@ router.post('/subscribe', async (req, res) => {
       { upsert: true, new: true }
     );
 
-    console.log(`[PushRoute] New subscriber registered: ${subDoc._id}`);
+    console.log(`[PushRoute] Subscriber saved: ${subDoc._id}${recentlyUpdated ? ' (welcome push debounced)' : ''}`);
 
-    // Immediately trigger a welcome test notification to verify delivery
-    pushService.sendDirectTest(subscription).catch(err => {
-      console.warn('[PushRoute] Initial welcome test failed:', err.message);
-    });
+    // Trigger welcome test notification (debounced 30s to prevent rapid bursts / Android cooldown)
+    if (!recentlyUpdated) {
+      pushService.sendDirectTest(subscription).catch(err => {
+        console.warn('[PushRoute] Initial welcome test failed:', err.message);
+      });
+    }
 
     res.json({
       success: true,

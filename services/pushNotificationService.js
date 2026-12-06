@@ -56,10 +56,8 @@ function buildNotificationPayload(payload = {}) {
     body: payload.body || 'Live matchday update',
     icon: payload.icon || DEFAULT_ICON,
     badge: payload.badge || DEFAULT_BADGE,
-    tag: payload.tag || 'syl-match-alert',
-    vibrate: Array.isArray(payload.vibrate) ? payload.vibrate : [180, 75, 180],
+    vibrate: Array.isArray(payload.vibrate) ? payload.vibrate : [250, 90, 250],
     renotify: payload.renotify !== false,
-    silent: payload.silent === true,
     requireInteraction: Boolean(payload.requireInteraction),
     timestamp: typeof payload.timestamp === 'number' ? payload.timestamp : Date.now(),
     dir: 'ltr',
@@ -72,6 +70,14 @@ function buildNotificationPayload(payload = {}) {
       ...(payload.data || {})
     }
   };
+
+  if (payload.tag && typeof payload.tag === 'string' && payload.tag.trim()) {
+    notification.tag = payload.tag.trim();
+  }
+
+  if (payload.silent === true) {
+    notification.silent = true;
+  }
 
   if (payload.image && typeof payload.image === 'string' && payload.image.trim()) {
     notification.image = payload.image.trim();
@@ -161,8 +167,8 @@ class PushNotificationService {
       title: `KICKOFF • ${hCode} vs ${aCode}`,
       body: `${home} vs ${away} is underway • ${stage} • ${venue}`,
       tag: `kickoff-${fixture._id}`,
-      vibrate: [240, 90, 240],
-      requireInteraction: false,
+      vibrate: [280, 100, 280],
+      requireInteraction: true,
       url: `${APP_URL}/fixtures`,
       secondaryUrl: `${APP_URL}/table`,
       actions: [
@@ -210,7 +216,7 @@ class PushNotificationService {
       title: `GOAL! ${hCode} ${hScore} - ${aScore} ${aCode}`,
       body: `⚽ ${minText} ${playerLabel} (${teamShort})${assistText} • ${stage}`,
       tag: `goal-${fixture._id}-${minute || 'live'}-${hScore}-${aScore}`,
-      vibrate: [200, 75, 200, 75, 320],
+      vibrate: [300, 100, 300, 100, 450],
       requireInteraction: true,
       url: `${APP_URL}/fixtures`,
       secondaryUrl: `${APP_URL}/stats`,
@@ -369,11 +375,10 @@ class PushNotificationService {
       icon: customPayload.icon || DEFAULT_ICON,
       badge: customPayload.badge || DEFAULT_BADGE,
       image: customPayload.image,
-      tag: customPayload.tag || `syl-test-${Date.now()}`,
-      vibrate: customPayload.vibrate || [180, 75, 180],
+      tag: customPayload.tag,
+      vibrate: customPayload.vibrate || [300, 100, 300, 100, 450],
       renotify: true,
-      silent: false,
-      requireInteraction: Boolean(customPayload.requireInteraction),
+      requireInteraction: customPayload.requireInteraction !== false,
       url: customPayload.url || `${APP_URL}/fixtures`,
       secondaryUrl: customPayload.secondaryUrl || `${APP_URL}/table`,
       actions: customPayload.actions || DEFAULT_ACTIONS,
@@ -381,7 +386,7 @@ class PushNotificationService {
       data: { type: 'test', ...(customPayload.data || {}) }
     });
 
-    const pushOptions = buildPushOptions(customPayload, 300);
+    const pushOptions = buildPushOptions(customPayload, 3600);
     return webpush.sendNotification(pushSubscription, jsonPayload, pushOptions);
   }
 }
