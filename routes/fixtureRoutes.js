@@ -10,7 +10,7 @@ const EmailService = require('../services/emailService');
 const pushService = require('../services/pushNotificationService');
 const LeagueService = require('../services/leagueService');
 const { recalculateAllPlayerStats } = require('../services/statsService');
-const { broadcastMatchUpdate, broadcastMatchEvent, broadcastStandingsUpdate } = require('../services/socketService');
+const { broadcastMatchUpdate, broadcastMatchEvent, broadcastMatchEventUpdated, broadcastStandingsUpdate } = require('../services/socketService');
 const { requireAdmin, requireOfficialOrAdmin } = require('../middleware/authMiddleware');
 
 // Helper to recalculate league standings
@@ -755,29 +755,62 @@ router.post('/:id/events', requireOfficialOrAdmin, async (req, res) => {
   }
 });
 
-// 6b. Update Match Event (Edit Minute, Player, Description)
+// 6b. Update Match Event (Edit Minute, Scorer/Player, Assist, Sub Pair, Description)
 router.patch('/:id/events/:eventId', requireOfficialOrAdmin, async (req, res) => {
   try {
     const { minute, description, playerId, assistPlayerId, inPlayerId, outPlayerId } = req.body;
     const event = await MatchEvent.findById(req.params.eventId);
-    if (!event) return res.status(404).json({ success: false, error: 'Event not found' });
-
-    if (minute !== undefined && !isNaN(minute)) {
-      event.minute = Math.max(0, Number(minute));
+    if (!event || String(event.fixture) !== String(req.params.id)) {
+      return res.status(404).json({ success: false, error: 'Event not found' });
     }
-    if (description !== undefined) event.description = description;
-    if (playerId !== undefined) event.player = playerId || null;
-    if (assistPlayerId !== undefined) event.assistPlayer = assistPlayerId || null;
-    if (inPlayerId !== undefined) event.inPlayer = inPlayerId || null;
-    if (outPlayerId !== undefined) event.outPlayer = outPlayerId || null;
+
+    if (minute !== undefined && minute !== '' && minute !== null) {
+      const parsedMin = Number(minute);
+      if (Number.isNaN(parsedMin)) {
+        return res.status(400).json({ success: false, error: 'Please provide a valid minute (0–130).' });
+      }
+      event.minute = Math.min(130, Math.max(0, Math.round(parsedMin)));
+    }
+
+    const isSub = event.type === 'SUB_IN' || event.type === 'SUB_OUT' || event.type === 'SUBSTITUTION';
+
+    if (isSub) {
+      const nextIn = inPlayerId !== undefined ? (inPlayerId || null) : (playerId !== undefined ? (playerId || null) : event.inPlayer);
+      const nextOut = outPlayerId !== undefined ? (outPlayerId || null) : (assistPlayerId !== undefined ? (assistPlayerId || null) : event.outPlayer);
+      if (nextIn && nextOut && String(nextIn) === String(nextOut)) {
+        return res.status(400).json({ success: false, error: 'Player coming ON cannot be the same as player going OFF.' });
+      }
+      if (inPlayerId !== undefined || playerId !== undefined) {
+        event.inPlayer = nextIn;
+        event.player = nextIn;
+      }
+      if (outPlayerId !== undefined || assistPlayerId !== undefined) {
+        event.outPlayer = nextOut;
+        event.assistPlayer = nextOut;
+      }
+    } else {
+      const nextPlayer = playerId !== undefined ? (playerId || null) : event.player;
+      const nextAssist = assistPlayerId !== undefined ? (assistPlayerId || null) : event.assistPlayer;
+      if (event.type === 'GOAL' && nextPlayer && nextAssist && String(nextPlayer) === String(nextAssist)) {
+        return res.status(400).json({ success: false, error: 'Goal scorer and assist player cannot be the same player.' });
+      }
+      if (playerId !== undefined) event.player = nextPlayer;
+      if (assistPlayerId !== undefined) {
+        event.assistPlayer = event.type === 'GOAL' ? nextAssist : null;
+      }
+    }
+
+    if (description !== undefined) {
+      event.description = typeof description === 'string' ? description.trim() : '';
+    }
 
     await event.save();
 
-    // Keep player goals, assists, matches & minutes in exact sync after any event edit
+    // Keep player goals, assists, cards, matches & minutes in exact sync after any event edit
     await recalculateAllPlayerStats().catch(err => console.error('[Update Event Player Stats Sync Error]:', err.message));
 
     const populatedEvent = await MatchEvent.findById(event._id).populate('team player assistPlayer inPlayer outPlayer');
-    broadcastMatchEvent(populatedEvent);
+    broadcastMatchEventUpdated(populatedEvent);
 
     const events = await MatchEvent.find({ fixture: req.params.id })
       .populate('team player assistPlayer inPlayer outPlayer')

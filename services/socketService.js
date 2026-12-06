@@ -43,6 +43,14 @@ function broadcastMatchEvent(eventData) {
   }
 }
 
+function broadcastMatchEventUpdated(eventData) {
+  if (!io) return;
+  io.emit('match_event_updated', eventData);
+  if (eventData?.fixture) {
+    io.to(`match_${eventData.fixture}`).emit('match_event_updated', eventData);
+  }
+}
+
 function broadcastStandingsUpdate(standings) {
   if (!io) return;
   io.emit('standings_updated', standings);
@@ -62,6 +70,7 @@ module.exports = {
   initSocket,
   broadcastMatchUpdate,
   broadcastMatchEvent,
+  broadcastMatchEventUpdated,
   broadcastStandingsUpdate,
   broadcastLeadersUpdate,
   broadcastLeagueSettingsUpdate,
