@@ -86,11 +86,16 @@ router.post('/unsubscribe', async (req, res) => {
 // 4. Send Test Notification to All Subscribers (Admin / Testing)
 router.post('/test', async (req, res) => {
   try {
-    const { title, body } = req.body;
+    const { title, body, image, url, secondaryUrl, actions, requireInteraction, tag } = req.body;
     const result = await pushService.sendToSubscribers({
-      title: title || '🔔 Skouted Youth League Live Alert',
-      body: body || 'This is a test notification from the match controller.',
-      url: 'https://skoutedyouthleague.com/#fixtures'
+      title: title || 'Skouted Youth League • Match Alerts Active',
+      body: body || 'Instant live score alerts are connected for kickoffs, goals, cards & full-time updates.',
+      image,
+      url: url || 'https://skoutedyouthleague.com/fixtures',
+      secondaryUrl: secondaryUrl || 'https://skoutedyouthleague.com/table',
+      actions,
+      requireInteraction: Boolean(requireInteraction),
+      tag: tag || `syl-broadcast-test-${Date.now()}`
     });
     res.json({ success: true, data: result });
   } catch (err) {

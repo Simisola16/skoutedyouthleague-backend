@@ -5,6 +5,15 @@ const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || 'BPVZF8chhf-_Ew3GxAF72u
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || 'tg2KE5cRFW0fodcufv1oXImecJ9pFgPcUMYJpKAGffI';
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:tournaments@skoutedyouthleague.com';
 
+const APP_URL = (process.env.CLIENT_URL || 'https://skoutedyouthleague.com').replace(/\/+$/, '');
+const DEFAULT_ICON = `${APP_URL}/icon-192.png`;
+const DEFAULT_BADGE = `${APP_URL}/badge-96.png`;
+
+const DEFAULT_ACTIONS = [
+  { action: 'open', title: 'Live Scores' },
+  { action: 'standings', title: 'Standings' }
+];
+
 if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
   try {
     webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
@@ -12,6 +21,63 @@ if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
   } catch (err) {
     console.error('[WebPush] Error setting VAPID details:', err.message);
   }
+}
+
+function formatPlayerLabel(player, fallback = 'Player') {
+  if (!player) return fallback;
+  const fullName = player.name
+    || (player.firstName ? `${player.firstName} ${player.lastName || ''}`.trim() : '')
+    || fallback;
+  const hasJersey = player.jerseyNumber !== undefined && player.jerseyNumber !== null && player.jerseyNumber !== '';
+  return hasJersey ? `#${player.jerseyNumber} ${fullName}` : fullName;
+}
+
+function formatVenueShort(fixture) {
+  const raw = typeof fixture?.venue === 'string' ? fixture.venue.trim() : '';
+  return raw || 'Lekan Salami Stadium';
+}
+
+function buildPushOptions(payload = {}, defaultTtl = 3600) {
+  return {
+    urgency: payload.urgency || 'high',
+    TTL: typeof payload.ttl === 'number' && payload.ttl >= 0 ? payload.ttl : defaultTtl
+  };
+}
+
+function buildNotificationPayload(payload = {}) {
+  const primaryUrl = payload.url || `${APP_URL}/fixtures`;
+  const secondaryUrl = payload.secondaryUrl || `${APP_URL}/table`;
+  const actions = Array.isArray(payload.actions) && payload.actions.length > 0
+    ? payload.actions.slice(0, 2)
+    : DEFAULT_ACTIONS;
+
+  const notification = {
+    title: payload.title || 'Skouted Youth League',
+    body: payload.body || 'Live matchday update',
+    icon: payload.icon || DEFAULT_ICON,
+    badge: payload.badge || DEFAULT_BADGE,
+    tag: payload.tag || 'syl-match-alert',
+    vibrate: Array.isArray(payload.vibrate) ? payload.vibrate : [180, 75, 180],
+    renotify: payload.renotify !== false,
+    silent: payload.silent === true,
+    requireInteraction: Boolean(payload.requireInteraction),
+    timestamp: typeof payload.timestamp === 'number' ? payload.timestamp : Date.now(),
+    dir: 'ltr',
+    lang: 'en',
+    actions,
+    data: {
+      url: primaryUrl,
+      secondaryUrl,
+      ...(payload.actionUrls ? { actionUrls: payload.actionUrls } : {}),
+      ...(payload.data || {})
+    }
+  };
+
+  if (payload.image && typeof payload.image === 'string' && payload.image.trim()) {
+    notification.image = payload.image.trim();
+  }
+
+  return JSON.stringify(notification);
 }
 
 class PushNotificationService {
@@ -26,21 +92,10 @@ class PushNotificationService {
         return { sent: 0, failed: 0 };
       }
 
-      console.log(`[WebPush] Dispatching notification to ${subs.length} device(s)...`);
+      console.log(`[WebPush] Dispatching high-priority notification to ${subs.length} device(s)...`);
 
-      const jsonPayload = JSON.stringify({
-        title: payload.title || 'Skouted Youth League',
-        body: payload.body || 'Live match alert',
-        icon: payload.icon || '/icon-192.png',
-        badge: payload.badge || '/icon-192.png',
-        tag: payload.tag || 'syl-match-alert',
-        vibrate: [200, 100, 200, 100, 200],
-        timestamp: Date.now(),
-        data: {
-          url: payload.url || 'https://skoutedyouthleague.com/#fixtures',
-          ...payload.data
-        }
-      });
+      const jsonPayload = buildNotificationPayload(payload);
+      const pushOptions = buildPushOptions(payload, 3600);
 
       const promises = subs.map(async (sub) => {
         const pushSubscription = {
@@ -52,7 +107,7 @@ class PushNotificationService {
         };
 
         try {
-          await webpush.sendNotification(pushSubscription, jsonPayload);
+          await webpush.sendNotification(pushSubscription, jsonPayload, pushOptions);
           return { success: true };
         } catch (err) {
           // If status is 410 (Gone) or 404 (Not Found), subscriber uninstalled or subscription expired
@@ -85,7 +140,10 @@ class PushNotificationService {
     if (!fixture) return;
     const home = fixture.homeTeam?.name || 'Home';
     const away = fixture.awayTeam?.name || 'Away';
+    const hCode = fixture.homeTeam?.shortCode || home;
+    const aCode = fixture.awayTeam?.shortCode || away;
     const stage = fixture.stage || `Week ${fixture.matchday || 1}`;
+    const venue = formatVenueShort(fixture);
 
     const homeId = fixture.homeTeam?._id;
     const awayId = fixture.awayTeam?._id;
@@ -100,21 +158,36 @@ class PushNotificationService {
     };
 
     return this.sendToSubscribers({
-      title: `⚽ KICKOFF | ${fixture.homeTeam?.shortCode || home} vs ${fixture.awayTeam?.shortCode || away}`,
-      body: `Match is underway in ${stage}! Watch live score updates from Lekan Salami Stadium.`,
+      title: `KICKOFF • ${hCode} vs ${aCode}`,
+      body: `${home} vs ${away} is underway • ${stage} • ${venue}`,
       tag: `kickoff-${fixture._id}`,
-      url: `https://skoutedyouthleague.com/#fixtures`
+      vibrate: [240, 90, 240],
+      requireInteraction: false,
+      url: `${APP_URL}/fixtures`,
+      secondaryUrl: `${APP_URL}/table`,
+      actions: [
+        { action: 'open', title: 'Match Center' },
+        { action: 'standings', title: 'Table' }
+      ],
+      data: { type: 'kickoff', fixtureId: String(fixture._id) }
     }, filter);
   }
 
   /**
-   * 2. Goal Notification
+   * 2. Goal Notification (includes jersey number & assist when provided)
    */
-  async notifyGoal(fixture, { scoringTeam, player, minute }) {
+  async notifyGoal(fixture, { scoringTeam, player, assistPlayer, minute, isOwnGoal = false }) {
     if (!fixture) return;
-    const teamName = scoringTeam?.name || 'Team';
-    const playerName = player?.name || (player?.firstName ? `${player.firstName} ${player.lastName}` : teamName);
-    const minText = minute ? `${minute}'` : 'Live';
+    const teamShort = scoringTeam?.shortCode || scoringTeam?.name || 'Team';
+    const basePlayerLabel = formatPlayerLabel(player, teamShort);
+    const playerLabel = isOwnGoal && !basePlayerLabel.includes('(O.G.)')
+      ? `${basePlayerLabel} (O.G.)`
+      : basePlayerLabel;
+    const assistText = !isOwnGoal && assistPlayer
+      ? ` • Assist: ${formatPlayerLabel(assistPlayer, '')}`
+      : '';
+    const minText = minute !== undefined && minute !== null && minute !== '' ? `${minute}'` : 'Live';
+    const stage = fixture.stage || `Week ${fixture.matchday || 1}`;
 
     const hCode = fixture.homeTeam?.shortCode || fixture.homeTeam?.name || 'Home';
     const aCode = fixture.awayTeam?.shortCode || fixture.awayTeam?.name || 'Away';
@@ -134,10 +207,22 @@ class PushNotificationService {
     };
 
     return this.sendToSubscribers({
-      title: `⚽ GOAL! ${teamName} (${minText})`,
-      body: `⚡ ${playerName} scores! Current score: ${hCode} ${hScore} - ${aScore} ${aCode}`,
-      tag: `goal-${fixture._id}-${minute}`,
-      url: `https://skoutedyouthleague.com/#fixtures`
+      title: `GOAL! ${hCode} ${hScore} - ${aScore} ${aCode}`,
+      body: `⚽ ${minText} ${playerLabel} (${teamShort})${assistText} • ${stage}`,
+      tag: `goal-${fixture._id}-${minute || 'live'}-${hScore}-${aScore}`,
+      vibrate: [200, 75, 200, 75, 320],
+      requireInteraction: true,
+      url: `${APP_URL}/fixtures`,
+      secondaryUrl: `${APP_URL}/stats`,
+      actions: [
+        { action: 'open', title: 'View Match' },
+        { action: 'stats', title: 'Top Scorers' }
+      ],
+      actionUrls: {
+        open: `${APP_URL}/fixtures`,
+        stats: `${APP_URL}/stats`
+      },
+      data: { type: isOwnGoal ? 'own_goal' : 'goal', fixtureId: String(fixture._id) }
     }, filter);
   }
 
@@ -146,10 +231,10 @@ class PushNotificationService {
    */
   async notifySub(fixture, { team, playerIn, playerOut, minute }) {
     if (!fixture) return;
-    const teamName = team?.name || team?.shortCode || 'Club';
-    const inName = playerIn?.name || (playerIn?.firstName ? `${playerIn.firstName} ${playerIn.lastName}` : 'Substitute');
-    const outName = playerOut?.name || (playerOut?.firstName ? `${playerOut.firstName} ${playerOut.lastName}` : 'Player');
-    const minText = minute ? `${minute}'` : 'Live';
+    const teamShort = team?.shortCode || team?.name || 'Club';
+    const inLabel = formatPlayerLabel(playerIn, 'Substitute');
+    const outLabel = formatPlayerLabel(playerOut, 'Player');
+    const minText = minute !== undefined && minute !== null && minute !== '' ? `${minute}'` : 'Live';
 
     const homeId = fixture.homeTeam?._id;
     const awayId = fixture.awayTeam?._id;
@@ -164,10 +249,18 @@ class PushNotificationService {
     };
 
     return this.sendToSubscribers({
-      title: `🔄 SUB | ${teamName} (${minText})`,
-      body: `🟢 ON: ${inName} ⇄ 🔴 OFF: ${outName}`,
-      tag: `sub-${fixture._id}-${minute}`,
-      url: `https://skoutedyouthleague.com/#fixtures`
+      title: `SUB • ${teamShort} (${minText})`,
+      body: `▲ IN: ${inLabel}  •  ▼ OUT: ${outLabel}`,
+      tag: `sub-${fixture._id}-${minute || 'live'}-${playerIn?._id || Date.now()}`,
+      vibrate: [120, 60, 120],
+      requireInteraction: false,
+      url: `${APP_URL}/fixtures`,
+      secondaryUrl: `${APP_URL}/table`,
+      actions: [
+        { action: 'open', title: 'View Lineups' },
+        { action: 'standings', title: 'Table' }
+      ],
+      data: { type: 'sub', fixtureId: String(fixture._id) }
     }, filter);
   }
 
@@ -177,9 +270,14 @@ class PushNotificationService {
   async notifyCard(fixture, { team, player, cardType, minute }) {
     if (!fixture) return;
     const isRed = cardType === 'RED_CARD' || cardType === 'RED';
-    const teamName = team?.name || team?.shortCode || 'Club';
-    const playerName = player?.name || (player?.firstName ? `${player.firstName} ${player.lastName}` : 'Player');
-    const minText = minute ? `${minute}'` : 'Live';
+    const teamShort = team?.shortCode || team?.name || 'Club';
+    const playerLabel = formatPlayerLabel(player, 'Player');
+    const minText = minute !== undefined && minute !== null && minute !== '' ? `${minute}'` : 'Live';
+
+    const hCode = fixture.homeTeam?.shortCode || fixture.homeTeam?.name || 'Home';
+    const aCode = fixture.awayTeam?.shortCode || fixture.awayTeam?.name || 'Away';
+    const hScore = fixture.homeScore !== undefined ? fixture.homeScore : 0;
+    const aScore = fixture.awayScore !== undefined ? fixture.awayScore : 0;
 
     const homeId = fixture.homeTeam?._id;
     const awayId = fixture.awayTeam?._id;
@@ -194,10 +292,18 @@ class PushNotificationService {
     };
 
     return this.sendToSubscribers({
-      title: `${isRed ? '🟥 RED CARD' : '🟨 YELLOW CARD'} | ${teamName} (${minText})`,
-      body: `${playerName} has been issued a ${isRed ? 'red card' : 'yellow card'}.`,
-      tag: `card-${fixture._id}-${minute}`,
-      url: `https://skoutedyouthleague.com/#fixtures`
+      title: `${isRed ? '🟥 RED CARD' : '🟨 YELLOW CARD'} • ${teamShort} (${minText})`,
+      body: `${playerLabel} ${isRed ? 'sent off' : 'booked'} • ${hCode} ${hScore} - ${aScore} ${aCode}`,
+      tag: `card-${fixture._id}-${minute || 'live'}-${player?._id || Date.now()}`,
+      vibrate: isRed ? [300, 90, 300] : [140, 70, 140],
+      requireInteraction: isRed,
+      url: `${APP_URL}/fixtures`,
+      secondaryUrl: `${APP_URL}/table`,
+      actions: [
+        { action: 'open', title: 'Match Center' },
+        { action: 'standings', title: 'Table' }
+      ],
+      data: { type: isRed ? 'red_card' : 'yellow_card', fixtureId: String(fixture._id) }
     }, filter);
   }
 
@@ -210,6 +316,7 @@ class PushNotificationService {
     const aCode = fixture.awayTeam?.shortCode || fixture.awayTeam?.name || 'Away';
     const hScore = fixture.homeScore !== undefined ? fixture.homeScore : 0;
     const aScore = fixture.awayScore !== undefined ? fixture.awayScore : 0;
+    const stage = fixture.stage || `Week ${fixture.matchday || 1}`;
 
     const homeId = fixture.homeTeam?._id;
     const awayId = fixture.awayTeam?._id;
@@ -224,17 +331,29 @@ class PushNotificationService {
     };
 
     return this.sendToSubscribers({
-      title: `🏁 FULL-TIME | ${hCode} ${hScore} - ${aScore} ${aCode}`,
-      body: `Final whistle blown at Lekan Salami Stadium. Check full stats & updated standings.`,
+      title: `FULL-TIME • ${hCode} ${hScore} - ${aScore} ${aCode}`,
+      body: `Final whistle (${stage}) • Tap for match stats & updated standings`,
       tag: `ft-${fixture._id}`,
-      url: `https://skoutedyouthleague.com/#standings`
+      vibrate: [250, 90, 250],
+      requireInteraction: true,
+      url: `${APP_URL}/table`,
+      secondaryUrl: `${APP_URL}/fixtures`,
+      actions: [
+        { action: 'open', title: 'Standings' },
+        { action: 'fixtures', title: 'Match Stats' }
+      ],
+      actionUrls: {
+        open: `${APP_URL}/table`,
+        fixtures: `${APP_URL}/fixtures`
+      },
+      data: { type: 'full_time', fixtureId: String(fixture._id) }
     }, filter);
   }
 
   /**
-   * Instant Test Notification for Device
+   * Instant High-Priority Test / Welcome Notification for a Single Device
    */
-  async sendDirectTest(subscription) {
+  async sendDirectTest(subscription, customPayload = {}) {
     if (!subscription || !subscription.endpoint) throw new Error('Invalid subscription');
     const pushSubscription = {
       endpoint: subscription.endpoint,
@@ -244,19 +363,26 @@ class PushNotificationService {
       }
     };
 
-    const payload = JSON.stringify({
-      title: '🔔 Skouted Youth League Active!',
-      body: 'Live match push alerts are connected! You will receive instant notifications for kickoffs, goals, and substitutions.',
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
-      tag: 'syl-test',
-      vibrate: [200, 100, 200],
-      data: {
-        url: 'https://skoutedyouthleague.com/#fixtures'
-      }
+    const jsonPayload = buildNotificationPayload({
+      title: customPayload.title || 'Skouted Youth League • Alerts Active',
+      body: customPayload.body || 'Instant match alerts are on for kickoffs, goals, cards, subs & full-time results.',
+      icon: customPayload.icon || DEFAULT_ICON,
+      badge: customPayload.badge || DEFAULT_BADGE,
+      image: customPayload.image,
+      tag: customPayload.tag || `syl-test-${Date.now()}`,
+      vibrate: customPayload.vibrate || [180, 75, 180],
+      renotify: true,
+      silent: false,
+      requireInteraction: Boolean(customPayload.requireInteraction),
+      url: customPayload.url || `${APP_URL}/fixtures`,
+      secondaryUrl: customPayload.secondaryUrl || `${APP_URL}/table`,
+      actions: customPayload.actions || DEFAULT_ACTIONS,
+      actionUrls: customPayload.actionUrls,
+      data: { type: 'test', ...(customPayload.data || {}) }
     });
 
-    return webpush.sendNotification(pushSubscription, payload);
+    const pushOptions = buildPushOptions(customPayload, 300);
+    return webpush.sendNotification(pushSubscription, jsonPayload, pushOptions);
   }
 }
 

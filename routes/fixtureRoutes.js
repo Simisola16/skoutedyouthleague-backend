@@ -710,6 +710,7 @@ router.post('/:id/events', requireOfficialOrAdmin, async (req, res) => {
           pushService.notifyGoal(populatedFixture, {
             scoringTeam,
             player: populatedEvent.player,
+            assistPlayer: populatedEvent.assistPlayer,
             minute: event.minute
           });
         } else if (type === 'OWN_GOAL') {
@@ -717,8 +718,9 @@ router.post('/:id/events', requireOfficialOrAdmin, async (req, res) => {
           const creditedTeam = isHome ? fixture.awayTeam : fixture.homeTeam;
           pushService.notifyGoal(populatedFixture, {
             scoringTeam: creditedTeam,
-            player: populatedEvent.player ? { name: `${populatedEvent.player.firstName} ${populatedEvent.player.lastName} (O.G.)` } : { name: `${creditedTeam.name} (O.G.)` },
-            minute: event.minute
+            player: populatedEvent.player || { name: creditedTeam.name },
+            minute: event.minute,
+            isOwnGoal: true
           });
         } else if (isSub) {
           const subTeam = populatedEvent.team || (teamId ? (fixture.homeTeam._id.toString() === teamId.toString() ? fixture.homeTeam : fixture.awayTeam) : fixture.homeTeam);
